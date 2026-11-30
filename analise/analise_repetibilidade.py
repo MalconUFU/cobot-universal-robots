@@ -32,6 +32,7 @@ import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.ticker import MaxNLocator
 import numpy as np
 import pandas as pd
 
@@ -276,7 +277,11 @@ def estilo(ax):
     for lado in ("top", "right"):
         ax.spines[lado].set_visible(False)
     ax.tick_params(colors=MUTED, labelsize=9)
-    ax.ticklabel_format(axis="y", useOffset=False, style="plain")
+    for eixo in ("x", "y"):
+        try:
+            ax.ticklabel_format(axis=eixo, useOffset=False, style="plain")
+        except AttributeError:      # eixo categórico (boxplot)
+            pass
 
 
 def unidade(valores):
@@ -295,9 +300,13 @@ def figura_pose(meta, pose, df, saida, titulo):
             ax = eixos[linha, col]
             ax.scatter(d[:, i] * k, d[:, j] * k, s=18, color=cor, alpha=0.8)
             r = pose[ponto]["RP_mm"] * k
+            r = 0.0 if r < 1e-6 else r                      # ruído de ponto flutuante
+            h = max(1.3 * max(np.abs(d[:, [i, j]]).max() * k, r), 0.005 * k)  # meia-janela mínima: 5 µm
             th = np.linspace(0, 2 * np.pi, 200)
             ax.plot(r * np.cos(th), r * np.sin(th), color=MUTED, linestyle="--", linewidth=1, label=f"RP = {r:.2f} {un}")
             ax.scatter([0], [0], marker="+", color=INK, s=60)
+            ax.set_xlim(-h, h)
+            ax.set_ylim(-h, h)
             ax.set_aspect("equal")
             ax.set_xlabel(f"{rot[0]} − baricentro ({un})")
             ax.set_ylabel(f"{rot[-1]} − baricentro ({un})")
@@ -329,6 +338,7 @@ def figura_deriva(df, saida, titulo):
         ax.legend(frameon=False, fontsize=8, ncols=6, loc="upper left")
         estilo(ax)
     eixos[-1].set_xlabel("ciclo")
+    eixos[-1].xaxis.set_major_locator(MaxNLocator(integer=True))
     fig.savefig(saida / "fig_deriva.png", dpi=150)
     plt.close(fig)
 
@@ -371,6 +381,7 @@ def figura_trajetoria(trajetoria, df, saida, titulo):
     ax.plot(df["ciclo"], df["ida_ultrapassagem_max_mm"] * k3, marker="s", markersize=3, color=COR_B,
             label="ultrapassagem máx.")
     ax.set_xlabel("ciclo")
+    ax.xaxis.set_major_locator(MaxNLocator(integer=True))
     ax.set_ylabel(f"por ciclo ({un3})")
     ax.legend(frameon=False, fontsize=9, ncols=2, loc="best")
     estilo(ax)
