@@ -16,8 +16,9 @@ Níveis de velocidade (Tab. 2 do planejamento; nominal = 1 m/s, velocidade típi
     N10 = 0,10 m/s e 1,2 m/s²   N50 = 0,50 m/s e 10 m/s²
     N100 = 1,00 m/s e 30 m/s²   estresse = 0,50 m/s e 150 m/s² (aceleração em degrau)
 
-Saída: uma pasta por sessão em dados/repetibilidade/, com ciclo_001.csv, ... (RTDE a 125 Hz)
-e sessao.json (parâmetros, vértices programados e os instantes de cada movimento e medição).
+Saída: uma pasta por sessão em dados/repetibilidade/, com sessao.csv (RTDE a 125 Hz, gravação
+única, como no zigzag.py) e sessao.json (parâmetros, vértices programados e os instantes de cada
+movimento e medição, no mesmo relógio do CSV).
 A análise é feita por analise_repetibilidade.py.
 """
 
@@ -60,9 +61,7 @@ VARIAVEIS_CSV = [
     "actual_qd", "target_qd",
     "actual_TCP_speed", "target_TCP_speed",
     "speed_scaling", "target_speed_fraction",
-    "joint_temperatures", "actual_current",
-    "safety_mode", "robot_mode", "runtime_state",
-]
+]   # mesma lista do zigzag.py, que gravou movimento corretamente
 
 JUNTAS = ["Base", "Shoulder", "Elbow", "Wrist 1", "Wrist 2", "Wrist 3"]
 PASTA_DADOS = Path(__file__).resolve().parent / "dados" / "repetibilidade"
@@ -85,6 +84,7 @@ def ler_argumentos():
     p.add_argument("--frequencia", type=float, default=125.0, help="Hz (CB3: máx. 125).")
     p.add_argument("--ambiente", choices=["simulador", "fisico"], required=True)
     p.add_argument("--ferramenta", default="nao_definida")
+    p.add_argument("--payload", type=float, help="kg configurados na instalação (registrado no .json).")
     p.add_argument("--sessao", type=int, default=1, help="Número da sessão desta condição.")
     a = p.parse_args()
 
@@ -216,12 +216,9 @@ def main():
         pose_a = rtde_r.getTargetTCPPose()   # de onde o MoveL realmente parte
         V = gerar_vertices(pose_a, a.movimento)
         tcp = rtde_c.getTCPOffset()
-        try:
-            payload = rtde_r.getPayload()
-        except Exception:
-            payload = None
+        payload = a.payload
         meta.update(pose_a=pose_a, juntas_iniciais=rtde_r.getActualQ(), tcp_offset=tcp,
-                    payload_kg=payload, vertices_programados=V)
+                    payload_kg=payload, vertices_programados=V, arquivo_csv="sessao.csv")
 
         conferir = V + ([acima(V[0], h), acima(V[-1], h)] if a.caneta else [])
         for i, v in enumerate(conferir, start=1):
@@ -238,8 +235,8 @@ def main():
               f"intervalo {a.intervalo:g} s" + (f" | folha a cada {a.folha} ciclos" if a.caneta else ""))
         print(f"Duração estimada: {(a.ciclos + a.aquecimento) * por_ciclo / 60:.1f} min (mínimo)")
         print(f"TCP (m, rad): {[round(x, 4) for x in tcp]}")
-        print(f"Payload configurado: {payload if payload is not None else 'não disponível'} kg  "
-              "<- confira se corresponde ao que está montado")
+        print(f"Payload informado: {payload if payload is not None else 'não informado (use --payload)'} kg  "
+              "<- confira na instalação do robô")
         print(f"Pose A (mm): X={pose_a[0] * 1e3:.2f} Y={pose_a[1] * 1e3:.2f} Z={pose_a[2] * 1e3:.2f}")
         print(f"Pasta: {pasta}")
 
@@ -264,22 +261,20 @@ def main():
             nonlocal gravando
             reg = {"ciclo": c, "completo": False, "segmentos": [], "medicoes": {}} if gravar else None
             if gravar:
-                reg["arquivo"] = f"ciclo_{c:03d}.csv"
                 ciclos.append(reg)
-                rtde_r.startFileRecording(str(pasta / reg["arquivo"]), VARIAVEIS_CSV)
-                gravando = True
                 time.sleep(MARGEM_GRAVACAO)
                 reg["t_inicio"] = rtde_r.getTimestamp()
             if a.caneta:                                                    # desce e mede A
                 mover(V[0], f"ciclo {c}, descida", reg, "descida", "A_alto", 0)
                 t = esperar()
                 if gravar:
-                    reg["medicoes"]["A"] = {"t_fim_espera": t, "vertice": 0}
+                    reg["medicoes"]["A"] = {"t_fim_espera": t, "vertice": 0, "pose_lida": rtde_r.getActualTCPPose()}
             for k in range(1, len(V)):                                      # ida
                 mover(V[k], f"ciclo {c}, vértice {k + 1}", reg, "ida", k - 1, k)
             t = esperar()                                                   # mede B
             if gravar:
-                reg["medicoes"]["B"] = {"t_fim_espera": t, "vertice": len(V) - 1}
+                reg["medicoes"]["B"] = {"t_fim_espera": t, "vertice": len(V) - 1,
+                                        "pose_lida": rtde_r.getActualTCPPose()}
             if a.caneta:                                                    # sobe e volta pelo ar
                 mover(acima(V[-1], h), f"ciclo {c}, subida", reg, "subida", len(V) - 1, "B_alto")
                 mover(acima(V[0], h), f"ciclo {c}, volta", reg, "volta", "B_alto", "A_alto")
@@ -287,18 +282,33 @@ def main():
                 mover(V[0], f"ciclo {c}, volta", reg, "volta", len(V) - 1, 0)
                 t = esperar()
                 if gravar:
-                    reg["medicoes"]["A"] = {"t_fim_espera": t, "vertice": 0}
+                    reg["medicoes"]["A"] = {"t_fim_espera": t, "vertice": 0, "pose_lida": rtde_r.getActualTCPPose()}
             if gravar:
                 reg["t_fim"] = rtde_r.getTimestamp()
-                rtde_r.stopFileRecording()
-                gravando = False
+                try:
+                    reg["temperaturas_C"] = list(rtde_r.getJointTemperatures())
+                except Exception:
+                    pass
                 reg["completo"] = True
                 salvar()
+                if c == 1:
+                    conferir_leitura(reg)
+
+        def conferir_leitura(reg):
+            """Depois do 1º ciclo: B e A lidos pelo RTDE precisam estar separados como os vértices."""
+            lida = math.dist(reg["medicoes"]["B"]["pose_lida"][:3], reg["medicoes"]["A"]["pose_lida"][:3])
+            programada = math.dist(V[-1][:3], V[0][:3])
+            if lida < 0.5 * programada:
+                raise RuntimeError(f"a leitura RTDE não acompanhou o movimento (B e A lidos a {lida * 1e3:.1f} mm, "
+                                   f"programados a {programada * 1e3:.1f} mm). Ensaio interrompido.")
+            print(f"Leitura RTDE conferida: B e A a {lida * 1e3:.1f} mm (programado {programada * 1e3:.1f} mm).")
 
         for c in range(1, a.aquecimento + 1):
             ciclo(c, gravar=False)
             print(f"Aquecimento {c}/{a.aquecimento}")
 
+        rtde_r.startFileRecording(str(pasta / "sessao.csv"), VARIAVEIS_CSV)
+        gravando = True
         for c in range(1, a.ciclos + 1):
             if a.caneta and (c - 1) % a.folha == 0:
                 input(f"\nCaneta levantada. Coloque a folha {(c - 1) // a.folha + 1} e pressione Enter...")
@@ -327,6 +337,16 @@ def main():
                 except Exception:
                     pass
         salvar()
+
+    csv_ = pasta / "sessao.csv"
+    if csv_.exists():
+        import csv
+        with open(csv_, newline="") as f:
+            xs = [float(r["actual_TCP_pose_0"]) for r in csv.DictReader(f)]
+        faixa = (max(xs) - min(xs)) * 1e3 if xs else 0.0
+        print(f"\nCSV: {len(xs)} linhas, X variou {faixa:.1f} mm.")
+        if xs and faixa < 1.0:
+            print("AVISO: o CSV não registrou movimento. Não use estes dados.", file=sys.stderr)
 
     completos = sum(c["completo"] for c in ciclos)
     if status == "incompleto" and pasta.exists():

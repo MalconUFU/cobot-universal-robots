@@ -82,10 +82,18 @@ def media_rotacao(rv):
 def carregar(pasta):
     meta = json.loads((pasta / "sessao.json").read_text(encoding="utf-8"))
     ciclos = []
-    for c in meta["ciclos"]:
-        arq = pasta / c["arquivo"]
-        if c["completo"] and arq.exists():
-            ciclos.append((c, pd.read_csv(arq)))
+    if meta.get("arquivo_csv"):                       # gravação única: recorta cada ciclo pelo tempo
+        tudo = pd.read_csv(pasta / meta["arquivo_csv"])
+        t = tudo["timestamp"]
+        margem = meta.get("margem_gravacao_s", 0.3)
+        for c in meta["ciclos"]:
+            if c["completo"]:
+                ciclos.append((c, tudo[(t >= c["t_inicio"] - margem) & (t <= c["t_fim"] + 0.05)].reset_index(drop=True)))
+    else:                                             # sessões antigas: um CSV por ciclo
+        for c in meta["ciclos"]:
+            arq = pasta / c["arquivo"]
+            if c["completo"] and arq.exists():
+                ciclos.append((c, pd.read_csv(arq)))
     if len(ciclos) < 3:
         raise SystemExit(f"Só {len(ciclos)} ciclo(s) completo(s); são necessários pelo menos 3.")
     return meta, ciclos
@@ -165,10 +173,20 @@ def analisar(pasta, bloco, passo, margem):
             poses[ponto][1].append(R)
             for eixo, valor in zip("xyz", pos):
                 linha[f"{ponto}_{eixo}_m"] = valor
-        if set(temp_cols).issubset(df.columns):
+        if c.get("temperaturas_C"):
+            for j in range(6):
+                linha[f"temp_{j}_C"] = c["temperaturas_C"][j]
+        elif set(temp_cols).issubset(df.columns):
             for j, nome in enumerate(JUNTAS):
                 linha[f"temp_{j}_C"] = float(df[temp_cols[j]].mean())
         linhas.append(linha)
+
+    # conferência: se o robô não estiver em B na janela de medição, os dados não acompanharam o movimento
+    dist_b = np.linalg.norm(np.array(poses["B"][0]) - V[-1, :3], axis=1).max() * 1e3
+    if dist_b > 5.0:
+        raise SystemExit(f"ERRO: na janela de medição de B o robô está a até {dist_b:.1f} mm do ponto B. "
+                         "O CSV não registrou o movimento (ou não corresponde ao sessao.json). "
+                         "Confira a gravação antes de analisar.")
 
     pose = {}
     for ponto, vid in (("A", 0), ("B", len(V) - 1)):
@@ -258,6 +276,7 @@ def estilo(ax):
     for lado in ("top", "right"):
         ax.spines[lado].set_visible(False)
     ax.tick_params(colors=MUTED, labelsize=9)
+    ax.ticklabel_format(axis="y", useOffset=False, style="plain")
 
 
 def unidade(valores):
