@@ -303,6 +303,8 @@ def main():
                                    f"programados a {programada * 1e3:.1f} mm). Ensaio interrompido.")
             print(f"Leitura RTDE conferida: B e A a {lida * 1e3:.1f} mm (programado {programada * 1e3:.1f} mm).")
 
+        if a.caneta and a.aquecimento > 0:
+            input("\nCaneta levantada. Coloque uma folha de RASCUNHO para o aquecimento e pressione Enter...")
         for c in range(1, a.aquecimento + 1):
             ciclo(c, gravar=False)
             print(f"Aquecimento {c}/{a.aquecimento}")
