@@ -34,7 +34,7 @@ from rtde_control import RTDEControlInterface
 from rtde_receive import RTDEReceiveInterface
 
 # Posição inicial padrão, em juntas (rad): Base, Shoulder, Elbow, Wrist 1, Wrist 2, Wrist 3.
-Q_INICIAL = None  # ex.: [-1.6007002035724085, -1.7271001974688929, -2.2029998938189905, ...]
+Q_INICIAL = [-1.6007002035724085, -1.7271001974688929, -2.2029998938189905, -0.8079999128924769, 1.5951000452041626, -0.03099996248354131]
 
 TOLERANCIA_JUNTAS = 0.001  # rad
 VELOCIDADE_J = 0.2         # rad/s, MoveJ até a posição inicial
@@ -242,8 +242,6 @@ def main():
               "<- confira se corresponde ao que está montado")
         print(f"Pose A (mm): X={pose_a[0] * 1e3:.2f} Y={pose_a[1] * 1e3:.2f} Z={pose_a[2] * 1e3:.2f}")
         print(f"Pasta: {pasta}")
-        print("\nATENÇÃO: o script não detecta colisões. Inspecione percurso, ferramenta, payload e área.")
-        print("Para parar o robô, use o teach pendant (Ctrl+C não interrompe um MoveL em andamento).")
 
         if a.velocidade > VELOCIDADE_CONFIRMAR:
             mm_s = f"{a.velocidade * 1000:.0f}"
