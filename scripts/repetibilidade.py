@@ -2,7 +2,9 @@
 """Ensaio de repetibilidade do UR5 (CB3) inspirado na ISO 9283: o mesmo movimento
 (retilíneo ou zigue-zague) é repetido N vezes, sempre a partir da mesma configuração.
 
-Ciclo sem caneta (padrão):
+Q_INICIAL é a pose de CONTATO: caneta tocando o papel, mola levemente comprimida.
+
+Ciclo sem caneta (padrão), todo ele --altura mm acima do contato (a caneta não toca o papel):
     A --ida--> B   espera (mede B)   B --volta em linha reta--> A   espera (mede A)
 
 Ciclo com caneta (--caneta), para desenhar em papel:
@@ -35,6 +37,8 @@ from rtde_control import RTDEControlInterface
 from rtde_receive import RTDEReceiveInterface
 
 # Posição inicial padrão, em juntas (rad): Base, Shoulder, Elbow, Wrist 1, Wrist 2, Wrist 3.
+# É a pose de CONTATO com o TCP da caneta. Para atualizar, posicione o robô pelo pendant e rode:
+#   python -c "from rtde_receive import RTDEReceiveInterface as R; print(list(R('IP_DO_ROBO').getActualQ()))"
 Q_INICIAL = [-1.6007002035724085, -1.7271001974688929, -2.2029998938189905, -0.8079999128924769, 1.5951000452041626, -0.03099996248354131]
 
 TOLERANCIA_JUNTAS = 0.001  # rad
@@ -213,7 +217,9 @@ def main():
 
         ir_para_posicao_inicial(rtde_r, rtde_c)
         time.sleep(ESPERA_ESTABILIZAR)
-        pose_a = rtde_r.getTargetTCPPose()   # de onde o MoveL realmente parte
+        pose_a = rtde_r.getTargetTCPPose()   # pose de contato (Q_INICIAL)
+        if not a.caneta:                     # sem caneta: tudo --altura mm acima do papel
+            pose_a = acima(pose_a, h)
         V = gerar_vertices(pose_a, a.movimento)
         tcp = rtde_c.getTCPOffset()
         payload = a.payload
@@ -254,8 +260,7 @@ def main():
         pasta.mkdir(parents=True, exist_ok=False)
         status = "incompleto"
         de_pose = [list(V[0])]
-        if a.caneta:
-            mover(acima(V[0], h), "subida inicial da caneta")
+        mover(acima(V[0], h) if a.caneta else V[0], "subida inicial")
 
         def ciclo(c, gravar):
             nonlocal gravando
