@@ -14,6 +14,13 @@ Ciclo com caneta (--caneta), para desenhar em papel:
 
 Em ambos, A e B são sempre alcançados pelo mesmo sentido (aproximação unidirecional).
 
+Eixos do desenho (--plano). O RTDE não acessa os planos (features) da instalação, então:
+    tcp  (padrão) eixos X/Y/Z do TCP na pose inicial; use quando o TCP foi orientado com a mesa
+                  (X para os lados, Y para frente, Z na altura)
+    base          eixos de fábrica (Base do robô), como nas versões anteriores
+    rx,ry,rz      orientação de um plano da instalação, em rad (vetor de rotação), ex.: 0,0,1.5708
+"Subir" é sempre ao longo do eixo Z da referência, no sentido que se afasta da mesa.
+
 Níveis de velocidade (Tab. 2 do planejamento; nominal = 1 m/s, velocidade típica do UR5):
     N10 = 0,10 m/s e 1,2 m/s²   N50 = 0,50 m/s e 10 m/s²
     N100 = 1,00 m/s e 30 m/s²   estresse = 0,50 m/s e 150 m/s² (aceleração em degrau)
@@ -45,7 +52,7 @@ TOLERANCIA_JUNTAS = 0.001  # rad
 VELOCIDADE_J = 0.2         # rad/s, MoveJ até a posição inicial
 ACELERACAO_J = 0.5         # rad/s²
 
-# Geometria (m), em relação a A, no plano XY da Base
+# Geometria (m), em relação a A, no plano XY da referência (--plano)
 COMPRIMENTO_RETA = 0.300            # reta em +X (cabe em folha A3 com margem)
 ZIGZAG = [(0.000, 0.000), (0.050, 0.060), (0.100, 0.000), (0.150, 0.060), (0.200, 0.000)]
 # zigue-zague: 4 segmentos iguais de 78,1 mm, cantos com mudança de direção de ~100°
@@ -90,7 +97,16 @@ def ler_argumentos():
     p.add_argument("--ferramenta", default="nao_definida")
     p.add_argument("--payload", type=float, help="kg configurados na instalação (registrado no .json).")
     p.add_argument("--sessao", type=int, default=1, help="Número da sessão desta condição.")
+    p.add_argument("--plano", default="tcp",
+                   help="Eixos do desenho: 'tcp' (padrão), 'base' ou 'rx,ry,rz' do plano em rad.")
     a = p.parse_args()
+
+    if a.plano not in ("tcp", "base"):
+        try:
+            a.plano_rv = [float(x) for x in a.plano.split(",")]
+            assert len(a.plano_rv) == 3
+        except (ValueError, AssertionError):
+            p.error("--plano deve ser 'tcp', 'base' ou três números rx,ry,rz (rad), ex.: 0,0,1.5708")
 
     if a.nivel and (a.velocidade or a.aceleracao):
         p.error("use --nivel ou --velocidade/--aceleracao, não os dois.")
@@ -125,21 +141,52 @@ def nome_pasta(a):
                           f"_{a.ferramenta}_{a.ambiente}_n{a.ciclos}_s{a.sessao:02d}_{datetime.now():%Y%m%d_%H%M%S}")
 
 
-def gerar_vertices(pose_a, movimento):
-    """Vértices da ida, na Base. Z e orientação iguais aos de A."""
+def matriz_rotacao(rv):
+    """Vetor de rotação (rad) -> colunas da matriz de rotação [ex, ey, ez] (Rodrigues)."""
+    ang = math.sqrt(sum(c * c for c in rv))
+    if ang < 1e-12:
+        return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    kx, ky, kz = (c / ang for c in rv)
+    c, s, t = math.cos(ang), math.sin(ang), 1 - math.cos(ang)
+    R = [[t * kx * kx + c, t * kx * ky - s * kz, t * kx * kz + s * ky],
+         [t * kx * ky + s * kz, t * ky * ky + c, t * ky * kz - s * kx],
+         [t * kx * kz - s * ky, t * ky * kz + s * kx, t * kz * kz + c]]
+    return [[R[0][j], R[1][j], R[2][j]] for j in range(3)]
+
+
+def eixos_referencia(a, pose_a):
+    """Eixos X, Y e Z ("para cima") do desenho, escritos na Base."""
+    if a.plano == "base":
+        ex, ey, ez = matriz_rotacao([0, 0, 0])
+    elif a.plano == "tcp":
+        ex, ey, ez = matriz_rotacao(pose_a[3:])
+    else:
+        ex, ey, ez = matriz_rotacao(a.plano_rv)
+    if ez[2] < 0:                     # "cima" é o sentido que se afasta da mesa
+        ez = [-c for c in ez]
+    if ez[2] < 0.7:
+        raise RuntimeError(f"o eixo Z da referência '{a.plano}' está a mais de 45° da vertical "
+                           f"({[round(c, 3) for c in ez]}). Confira o TCP ou o plano.")
+    return ex, ey, ez
+
+
+def gerar_vertices(pose_a, movimento, ex, ey):
+    """Vértices da ida, na Base, deslocados de A ao longo dos eixos X/Y da referência.
+    Orientação igual à de A."""
     desl = [(0.0, 0.0), (COMPRIMENTO_RETA, 0.0)] if movimento == "retilineo" else ZIGZAG
     vertices = []
     for dx, dy in desl:
         v = list(pose_a)
-        v[0] += dx
-        v[1] += dy
+        for i in range(3):
+            v[i] += dx * ex[i] + dy * ey[i]
         vertices.append(v)
     return vertices
 
 
-def acima(pose, altura_m):
+def acima(pose, altura_m, ez):
     p = list(pose)
-    p[2] += altura_m
+    for i in range(3):
+        p[i] += altura_m * ez[i]
     return p
 
 
@@ -218,15 +265,17 @@ def main():
         ir_para_posicao_inicial(rtde_r, rtde_c)
         time.sleep(ESPERA_ESTABILIZAR)
         pose_a = rtde_r.getTargetTCPPose()   # pose de contato (Q_INICIAL)
+        ex, ey, ez = eixos_referencia(a, pose_a)
         if not a.caneta:                     # sem caneta: tudo --altura mm acima do papel
-            pose_a = acima(pose_a, h)
-        V = gerar_vertices(pose_a, a.movimento)
+            pose_a = acima(pose_a, h, ez)
+        V = gerar_vertices(pose_a, a.movimento, ex, ey)
         tcp = rtde_c.getTCPOffset()
         payload = a.payload
         meta.update(pose_a=pose_a, juntas_iniciais=rtde_r.getActualQ(), tcp_offset=tcp,
-                    payload_kg=payload, vertices_programados=V, arquivo_csv="sessao.csv")
+                    payload_kg=payload, vertices_programados=V, arquivo_csv="sessao.csv",
+                    eixos_desenho_na_base={"x": ex, "y": ey, "z_cima": ez})
 
-        conferir = V + ([acima(V[0], h), acima(V[-1], h)] if a.caneta else [])
+        conferir = V + ([acima(V[0], h, ez), acima(V[-1], h, ez)] if a.caneta else [])
         for i, v in enumerate(conferir, start=1):
             if not rtde_c.isPoseWithinSafetyLimits(v):
                 raise RuntimeError(f"Ponto {i} inalcançável ou fora dos limites de segurança.")
@@ -244,6 +293,11 @@ def main():
         print(f"Payload informado: {payload if payload is not None else 'não informado (use --payload)'} kg  "
               "<- confira na instalação do robô")
         print(f"Pose A (mm): X={pose_a[0] * 1e3:.2f} Y={pose_a[1] * 1e3:.2f} Z={pose_a[2] * 1e3:.2f}")
+        print(f"Eixos do desenho ({a.plano}), na Base:  X={[round(c, 3) for c in ex]}  "
+              f"Y={[round(c, 3) for c in ey]}  cima={[round(c, 3) for c in ez]}")
+        fim = V[-1]
+        print(f"Fim da ida (mm, Base): X={fim[0] * 1e3:.2f} Y={fim[1] * 1e3:.2f} Z={fim[2] * 1e3:.2f}"
+              "  <- confira se fica dentro da folha")
         print(f"Pasta: {pasta}")
 
         if a.velocidade > VELOCIDADE_CONFIRMAR:
@@ -260,7 +314,7 @@ def main():
         pasta.mkdir(parents=True, exist_ok=False)
         status = "incompleto"
         de_pose = [list(V[0])]
-        mover(acima(V[0], h) if a.caneta else V[0], "subida inicial")
+        mover(acima(V[0], h, ez) if a.caneta else V[0], "subida inicial")
 
         def ciclo(c, gravar):
             nonlocal gravando
@@ -281,8 +335,8 @@ def main():
                 reg["medicoes"]["B"] = {"t_fim_espera": t, "vertice": len(V) - 1,
                                         "pose_lida": rtde_r.getActualTCPPose()}
             if a.caneta:                                                    # sobe e volta pelo ar
-                mover(acima(V[-1], h), f"ciclo {c}, subida", reg, "subida", len(V) - 1, "B_alto")
-                mover(acima(V[0], h), f"ciclo {c}, volta", reg, "volta", "B_alto", "A_alto")
+                mover(acima(V[-1], h, ez), f"ciclo {c}, subida", reg, "subida", len(V) - 1, "B_alto")
+                mover(acima(V[0], h, ez), f"ciclo {c}, volta", reg, "volta", "B_alto", "A_alto")
             else:                                                           # volta e mede A
                 mover(V[0], f"ciclo {c}, volta", reg, "volta", len(V) - 1, 0)
                 t = esperar()
